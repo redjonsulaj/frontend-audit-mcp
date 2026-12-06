@@ -1,6 +1,6 @@
 {
   "name": "frontend-audit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Find performance problems and client-side security risks in React, Next.js, Angular, Vue, Nuxt, Svelte, and React Native apps. CLI and MCP server.",
   "keywords": [
     "mcp",
