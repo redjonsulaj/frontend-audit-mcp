@@ -1,5 +1,8 @@
 import type { Draft, LighthouseInfo } from "./types.js";
 
+/** Lighthouse is an optional dependency that npm skips on Node older than 22.19, so it is resolved only at runtime. */
+const LIGHTHOUSE_MODULE: string = "lighthouse";
+
 interface LighthouseAudit {
   title?: string;
   description?: string;
@@ -22,7 +25,7 @@ export async function runLighthouse(
     return { info: { ran: false, detail: "Lighthouse was skipped because less than 60 seconds remained in the budget." }, drafts: [] };
   }
   try {
-    const imported = (await import("lighthouse").catch(() => {
+    const imported = (await import(LIGHTHOUSE_MODULE).catch(() => {
       throw new Error("the lighthouse package is not installed");
     })) as { default?: (target: string, flags: unknown, config: unknown) => Promise<{ lhr?: { audits?: Record<string, LighthouseAudit> } }> };
     const lighthouse = imported.default;
