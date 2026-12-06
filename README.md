@@ -224,4 +224,15 @@ node dist/cli.mjs audit --dir <path>
 
 `npm run build` compiles the workspaces and bundles them into `dist/cli.mjs`, which is the only code file published to npm.
 
-To release, bump `version` in `package.json`, then run `npm publish`. `prepublishOnly` runs the tests and the build first.
+### Releases
+
+Every push to `main` and every pull request runs the tests and the build on Node 20, 22, and 24 ([CI workflow](.github/workflows/ci.yml)).
+
+To release, bump the version and push the tag:
+
+```bash
+npm version patch
+git push --follow-tags
+```
+
+The [publish workflow](.github/workflows/publish.yml) runs on `v*` tags. It checks that the tag matches `package.json`, runs the tests and the build, and publishes to npm with [trusted publishing](https://docs.npmjs.com/trusted-publishers). No npm token is stored in the repository, and each release gets a provenance statement linking it to the commit and workflow run that built it.
