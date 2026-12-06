@@ -29,6 +29,7 @@ export function renderHtml(result: AuditResult): string {
   </div>
   <p class="meta">Chrome: ${esc(result.chrome.detail)}${result.chrome.pageUrl ? ` (${esc(result.chrome.pageUrl)})` : ""}</p>
   <p class="meta">Lighthouse: ${esc(result.lighthouse.detail)}</p>
+  <p class="meta">Dependencies: ${esc(result.dependencies.detail)}</p>
   ${result.budgetExceeded ? `<p class="warn">The time budget ended before every app was fully scanned.</p>` : ""}
   <nav class="filters" aria-label="Filter by severity">
     <label><input type="checkbox" data-sev="high" checked> high</label>
@@ -79,7 +80,7 @@ function renderFinding(finding: Finding): string {
     <strong>${esc(finding.title)}</strong>
     <span class="safety">${finding.safety === "auto" ? "safe fix" : "needs review"}</span>
   </div>
-  <p class="where"><code>${esc(finding.file)}:${finding.line}</code> · <code>${esc(finding.ruleId)}</code></p>
+  <p class="where"><code>${esc(finding.file.startsWith("(") ? finding.file : `${finding.file}:${finding.line}`)}</code> · <code>${esc(finding.ruleId)}</code></p>
   ${finding.secretKind ? `<p class="secret">Secret type: ${esc(finding.secretKind)}. Value [redacted].</p>` : ""}
   ${finding.detail ? `<p class="detail">${esc(finding.detail)}</p>` : ""}
   <p>${esc(finding.why)}</p>

@@ -45,7 +45,11 @@ export function selectEntry(
 ): PlaybookEntry | undefined {
   const matches = entries.filter((entry) => entry.id === ruleId && entryMatches(entry, stacks, versions));
   if (matches.length === 0) return undefined;
-  return matches.sort((left, right) => specificity(right) - specificity(left))[0];
+  return matches.sort((left, right) => stackMatch(right) - stackMatch(left) || specificity(right) - specificity(left))[0];
+}
+
+function stackMatch(entry: PlaybookEntry): number {
+  return entry.stacks.includes("shared") ? 0 : 1;
 }
 
 function specificity(entry: PlaybookEntry): number {

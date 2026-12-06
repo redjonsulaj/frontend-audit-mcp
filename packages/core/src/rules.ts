@@ -1,4 +1,4 @@
-import type { Draft, FileRule } from "./types.js";
+import type { Draft, FileRule, RuleContext } from "./types.js";
 
 const SECRET_PATTERNS: { kind: string; re: RegExp }[] = [
   { kind: "aws-access-key", re: /\b(AKIA[0-9A-Z]{16})\b/g },
@@ -10,6 +10,9 @@ const SECRET_PATTERNS: { kind: string; re: RegExp }[] = [
 
 export const fileRules: FileRule[] = [
   { id: "react.effect-state-loop", run: effectLoops },
+  { id: "react.effect-missing-cleanup", run: effectMissingCleanup },
+  { id: "memory.listener-leak", run: listenerLeak },
+  { id: "memory.timer-leak", run: timerLeak },
   { id: "react.render-fetch", run: renderFetch },
   { id: "react.context-identity", run: contextIdentity },
   { id: "react.missing-key", run: missingKey },
@@ -47,7 +50,9 @@ export const fileRules: FileRule[] = [
 ];
 
 export function scannerRuleIds(): string[] {
-  return [...new Set([...fileRules.map((rule) => rule.id), "chrome.slow-request", "chrome.long-task", "lighthouse.opportunity"])];
+  return [
+    ...new Set([...fileRules.map((rule) => rule.id), "chrome.slow-request", "chrome.long-task", "lighthouse.opportunity", "deps.vulnerable-package"]),
+  ];
 }
 
 function effectLoops(source: string): Draft[] {
@@ -127,19 +132,118 @@ function clientHeavyImport(source: string): Draft[] {
   return [{ ruleId: "next.client-heavy-import", line: lineOf(source, match.index) }];
 }
 
-function templateCall(source: string, file: string): Draft[] {
-  if (!file.endsWith(".html") && !file.endsWith(".vue") && !file.endsWith(".ts")) return [];
+const SIGNAL_FACTORY =
+  /(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[:=][^;\n]*?\b(?:signal|computed|linkedSignal|input|model|toSignal|viewChild|viewChildren|contentChild|contentChildren|resource|httpResource|rxResource)(?:\.required)?\s*[<(]/g;
+
+function signalNames(source: string): Set<string> {
+  const names = new Set<string>();
+  for (const match of source.matchAll(SIGNAL_FACTORY)) names.add(match[1]);
+  return names;
+}
+
+function templateCall(source: string, file: string, _stacks: readonly string[], context: RuleContext): Draft[] {
+  if (!file.endsWith(".html") && !file.endsWith(".ts")) return [];
+  const component = file.endsWith(".html") ? context.sibling(".ts") ?? "" : source;
+  const signals = signalNames(component);
   const drafts: Draft[] = [];
   const lines = source.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (isComment(line) || line.includes("@for") || line.includes("*ngFor")) continue;
-    if (/\{\{[^{}]*\([^{}]*\)[^{}]*\}\}/.test(line) || /\[[^\]]+\]\s*=\s*"[^"]+\([^"]*\)"/.test(line)) {
-      drafts.push({ ruleId: "angular.template-call", line: index + 1 });
-    }
+    const expressions = [
+      ...[...line.matchAll(/\{\{([^{}]*)\}\}/g)].map((match) => match[1]),
+      ...[...line.matchAll(/\[[^\]]+\]\s*=\s*"([^"]*)"/g)].map((match) => match[1]),
+    ];
+    const costly = expressions.some((expression) =>
+      [...expression.matchAll(/([A-Za-z_$][\w$]*)\s*\(([^()]*)\)/g)].some(([, name, args]) => {
+        if (name === "$any") return false;
+        return !(args.trim() === "" && signals.has(name));
+      }),
+    );
+    if (costly) drafts.push({ ruleId: "angular.template-call", line: index + 1 });
     if (drafts.length >= 10) break;
   }
   return drafts;
+}
+
+const EFFECT_RESOURCE =
+  /\bsetInterval\s*\(|\baddEventListener\s*\(|\.subscribe\s*\(|\bnew\s+(?:WebSocket|EventSource|BroadcastChannel|ResizeObserver|IntersectionObserver|MutationObserver)\s*\(|\.on\(\s*["'`]/;
+
+function effectMissingCleanup(source: string, file: string): Draft[] {
+  if (!/\.(tsx|jsx|ts|js)$/.test(file)) return [];
+  const drafts: Draft[] = [];
+  const re = /\buse(?:Layout)?Effect\s*\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source))) {
+    const open = source.indexOf("(", match.index);
+    const close = matchingParen(source, open);
+    if (close < 0) continue;
+    const args = source.slice(open + 1, close);
+    const arrow = args.indexOf("=>");
+    if (arrow < 0) continue;
+    const afterArrow = args.slice(arrow + 2).trimStart();
+    if (!afterArrow.startsWith("{")) continue;
+    const bodyStart = args.indexOf("{", arrow);
+    const bodyEnd = matchingBrace(args, bodyStart);
+    if (bodyEnd < 0) continue;
+    const body = args.slice(bodyStart + 1, bodyEnd);
+    const resource = body.match(EFFECT_RESOURCE);
+    if (!resource || resource.index === undefined) continue;
+    if (returnsCleanup(body)) continue;
+    drafts.push({
+      ruleId: "react.effect-missing-cleanup",
+      line: lineOf(source, open + 1 + bodyStart + 1 + resource.index),
+      detail: `${resource[0].replace(/[\s(]+$/, "").replace(/^\./, "")} is started in an effect that returns no cleanup.`,
+    });
+    if (drafts.length >= 10) break;
+  }
+  return drafts;
+}
+
+function returnsCleanup(body: string): boolean {
+  let depth = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
+    else if (depth === 0 && body.startsWith("return", index) && !/[\w$]/.test(body[index - 1] ?? " ")) {
+      const rest = body.slice(index + 6).trimStart();
+      if (rest.startsWith(";") || rest.startsWith("}") || rest === "") continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function isReactComponentFile(file: string, stacks: readonly string[]): boolean {
+  return /\.(tsx|jsx)$/.test(file) && (stacks.includes("react") || stacks.includes("next") || stacks.includes("react-native"));
+}
+
+function listenerLeak(source: string, file: string, stacks: readonly string[]): Draft[] {
+  if (isReactComponentFile(file, stacks) || /\buse(?:Layout)?Effect\s*\(/.test(source)) return [];
+  if (!/\.(ts|js|vue|svelte)$/.test(file)) return [];
+  if (/removeEventListener\s*\(/.test(source) || /AbortController|signal\s*:/.test(source)) return [];
+  return lineHits(source, "memory.listener-leak", /\b(?:window|document|this\.[\w$.]+|[\w$]+)\.addEventListener\s*\(/).slice(0, 5);
+}
+
+function timerLeak(source: string, file: string, stacks: readonly string[]): Draft[] {
+  if (isReactComponentFile(file, stacks) || /\buse(?:Layout)?Effect\s*\(/.test(source)) return [];
+  if (!/\.(ts|js|vue|svelte)$/.test(file)) return [];
+  if (/clearInterval\s*\(/.test(source)) return [];
+  if (!/@Component|@Directive|defineComponent|<script|onMounted|onMount|ngOnInit|export default\s*\{/.test(source)) return [];
+  return lineHits(source, "memory.timer-leak", /\bsetInterval\s*\(/).slice(0, 5);
+}
+
+function matchingBrace(source: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    else if (source[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
 }
 
 function listTrack(source: string): Draft[] {
@@ -157,25 +261,54 @@ function listTrack(source: string): Draft[] {
   return drafts.slice(0, 10);
 }
 
+interface SubscribeCall {
+  index: number;
+  close: number;
+}
+
+function subscribeCalls(source: string): SubscribeCall[] {
+  const calls: SubscribeCall[] = [];
+  for (const match of source.matchAll(/\.subscribe\s*\(/g)) {
+    if (match.index === undefined) continue;
+    const open = source.indexOf("(", match.index);
+    calls.push({ index: match.index, close: matchingParen(source, open) });
+  }
+  return calls;
+}
+
+function nestedOuters(calls: SubscribeCall[]): SubscribeCall[] {
+  return calls.filter((outer) => outer.close > 0 && calls.some((inner) => inner.index > outer.index && inner.index < outer.close));
+}
+
+/** Subscribe calls that are neither nested inside another subscribe nor the outer call of a nested pair. */
+function standaloneSubscriptions(source: string): SubscribeCall[] {
+  const calls = subscribeCalls(source);
+  const outers = nestedOuters(calls);
+  return calls.filter(
+    (call) => !outers.includes(call) && !calls.some((outer) => outer.close > 0 && call.index > outer.index && call.index < outer.close),
+  );
+}
+
+const TEARDOWN = /unsubscribe\s*\(|takeUntil(?:Destroyed)?\s*\(|firstValueFrom\s*\(|lastValueFrom\s*\(|\btake\s*\(\s*1\s*\)|\bfirst\s*\(\s*\)/;
+
 function subscribeLeak(source: string, _file: string, stacks: readonly string[]): Draft[] {
-  if (!stacks.includes("angular")) return [];
-  if (/\.subscribe\s*\([\s\S]{0,500}?\.subscribe\s*\(/.test(source)) return [];
-  if (!source.includes(".subscribe(")) return [];
-  if (/unsubscribe\s*\(|takeUntil(?:Destroyed)?\s*\(|firstValueFrom\s*\(/.test(source)) return [];
-  return [{ ruleId: "angular.subscribe-leak", line: lineOf(source, source.indexOf(".subscribe(")) }];
+  if (!stacks.includes("angular") || TEARDOWN.test(source)) return [];
+  return standaloneSubscriptions(source)
+    .slice(0, 5)
+    .map((call) => ({ ruleId: "angular.subscribe-leak", line: lineOf(source, call.index) }));
 }
 
 function missingTeardown(source: string): Draft[] {
-  if (/\.subscribe\s*\([\s\S]{0,500}?\.subscribe\s*\(/.test(source)) return [];
-  if (!source.includes(".subscribe(")) return [];
-  if (/unsubscribe\s*\(|takeUntil(?:Destroyed)?\s*\(|firstValueFrom\s*\(/.test(source)) return [];
-  return [{ ruleId: "rxjs.missing-teardown", line: lineOf(source, source.indexOf(".subscribe(")) }];
+  if (TEARDOWN.test(source)) return [];
+  return standaloneSubscriptions(source)
+    .slice(0, 5)
+    .map((call) => ({ ruleId: "rxjs.missing-teardown", line: lineOf(source, call.index) }));
 }
 
 function nestedSubscribe(source: string): Draft[] {
-  const match = source.match(/\.subscribe\s*\([\s\S]{0,500}?\.subscribe\s*\(/);
-  if (!match || match.index === undefined) return [];
-  return [{ ruleId: "rxjs.nested-subscribe", line: lineOf(source, match.index) }];
+  return nestedOuters(subscribeCalls(source))
+    .slice(0, 5)
+    .map((call) => ({ ruleId: "rxjs.nested-subscribe", line: lineOf(source, call.index) }));
 }
 
 function vueWatchSelf(source: string): Draft[] {

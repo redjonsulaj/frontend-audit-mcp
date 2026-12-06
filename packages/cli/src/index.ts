@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     ...(focus ? { focus } : {}),
     ...(parsed.budgetMs !== undefined ? { budgetMs: parsed.budgetMs } : {}),
     fix: parsed.fix,
+    ...(parsed.deps !== undefined ? { deps: parsed.deps } : {}),
     chrome: "auto",
     ...(lighthouse ? { lighthouse } : {}),
     ...(parsed.lighthouseUrl ? { lighthouseUrl: parsed.lighthouseUrl } : {}),

@@ -1,5 +1,5 @@
 export const BLIND_SPOTS = [
-  "It does not check known-vulnerable npm packages.",
+  "The dependency check covers npm packages in the lockfile against the npm advisory database, the same data npm audit uses. It does not check private advisories or packages outside the lockfile.",
   "It does not time backend APIs except for calls visible on the open Chrome tab.",
   "It does not find memory leaks that are not an obvious missed teardown.",
   "It does not find security bugs outside the known browser sinks in the playbook.",

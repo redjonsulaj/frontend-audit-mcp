@@ -7,7 +7,7 @@ Find performance problems and client-side security risks in a frontend app, and 
 
 Point it at a React, Next.js, Angular, Vue, Nuxt, Svelte, or React Native project. It detects the framework and version, checks the code against known problems for that stack, and writes a visual HTML report plus a step-by-step remediation plan. It runs from the terminal, or as an MCP server inside Cursor, Claude Code, Claude Desktop, and GitHub Copilot in VS Code.
 
-It is not added to the app, and nothing is uploaded. Your code stays on your machine.
+It is not added to the app, and your source code never leaves your machine. The only network call is the dependency check, which sends package names and versions from your lockfile to the npm registry, the same data `npm audit` sends. Turn it off with `--no-deps`.
 
 ```bash
 npx frontend-audit audit --dir .
@@ -43,6 +43,19 @@ Node 20 or newer. Lighthouse is an optional dependency and needs Node 22.19 or n
 | Quick | `frontend-audit audit --dir <path> --quick` | Source only, 1 minute budget, smaller file cap. Good for one component, route, or folder. | Only with `--fix` |
 | Live | `frontend-audit audit --dir <path> --live [url]` | The open Chrome tab and Lighthouse. Source is read only to match slow requests to files. | Never |
 
+## Vulnerable dependencies
+
+Full audits also check every package in the lockfile against the npm advisory database. `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, and `yarn.lock` are supported, and the package manager does not need to be installed.
+
+Each vulnerable package is one finding with:
+
+- the installed version and the vulnerable range from each advisory
+- whether it is a direct or transitive dependency, and whether it is dev-only
+- the advisory severity (critical and high are reported as high, moderate as medium)
+- the line in the lockfile, and links to the advisories
+
+It is skipped in quick and live mode, and when focus is performance. `--deps` runs it in any mode, and `--no-deps` turns it off. If the registry cannot be reached, the report says so and the rest of the audit still runs.
+
 ## Safe fixes
 
 `--fix` adds `rel="noopener noreferrer"` on `target="_blank"` links and removes leftover `debugger` statements, then scans those files again. Everything else is a suggestion with a fix, a doc link, and a short plan. Security findings are never auto-edited.
@@ -56,6 +69,7 @@ frontend-audit audit --dir . --fix
 
 - `frontend-audit audit --dir <path> --focus performance|security|all` narrows the scan.
 - `frontend-audit audit --dir <path> --fix --dry-run` lists the safe edits and writes nothing.
+- `frontend-audit audit --dir <path> --no-deps` skips the vulnerable-dependency check.
 - `frontend-audit audit --dir <path> --lighthouse [url]` adds Lighthouse to a full audit.
 - `frontend-audit audit "find performance problems for src/app/checkout"` reads the sentence and scans that folder.
 - `frontend-audit watch --dir <path>` reads the open Chrome tab without Lighthouse.
@@ -167,7 +181,7 @@ A single `package.json` with a framework dependency is one app. A monorepo is se
 
 Shipped chapters: React, Next.js, Angular, Vue, Nuxt, Svelte, React Native, RxJS, NgRx, Redux Toolkit, TanStack Query, lodash, and Moment.
 
-The scan is heuristic. It flags effect/state loops, render-time fetches, missing list identity, subscriptions that never tear down, full lodash or Moment imports, DOM sinks, `eval`, Angular `bypassSecurityTrust*`, hardcoded secrets, `postMessage` without an origin check, and open redirects.
+The scan is heuristic. It flags effect/state loops, render-time fetches, missing list identity, and full lodash or Moment imports. For memory leaks, it flags subscriptions that never tear down, `useEffect` calls that start a timer, listener, subscription, socket, or observer without returning a cleanup, and Angular, Vue, or Svelte components that add listeners or intervals and never remove them. For security, it flags DOM sinks, `eval`, Angular `bypassSecurityTrust*`, hardcoded secrets, `postMessage` without an origin check, open redirects, and vulnerable dependencies.
 
 Tests, Storybook, Cypress, e2e, and generated files are skipped. A committed `frontend-audit.ignore` at the repo root dismisses a rule, or a rule plus a path:
 
@@ -190,7 +204,7 @@ Full and live audits read the open tab when that port accepts a connection. If i
 
 ## What this version does not do
 
-- It does not check known-vulnerable npm packages.
+- The dependency check uses the npm advisory database only. It does not see private advisories, and it does not tell whether the vulnerable code is actually reachable in your app.
 - It does not time backend APIs except for calls visible on the open Chrome tab.
 - It does not find memory leaks that are not an obvious missed teardown.
 - It does not find security bugs outside the known browser sinks in the playbook.

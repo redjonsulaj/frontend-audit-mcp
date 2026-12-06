@@ -1,3 +1,5 @@
+import type { AdvisoryFetcher } from "./deps.js";
+
 export type Severity = "high" | "medium" | "low";
 export type Safety = "auto" | "assist";
 export type Category = "performance" | "security" | "lighthouse";
@@ -97,12 +99,18 @@ export interface LighthouseInfo {
   detail: string;
 }
 
+export interface DependencyInfo {
+  ran: boolean;
+  detail: string;
+}
+
 export interface AuditResult {
   mode: AuditMode;
   repoRoot: string;
   apps: AppReport[];
   chrome: ChromeInfo;
   lighthouse: LighthouseInfo;
+  dependencies: DependencyInfo;
   budgetMs: number;
   budgetExceeded: boolean;
   reportDir: string;
@@ -120,17 +128,30 @@ export interface AuditOptions {
   lighthouseUrl?: string;
   lighthouseCategories?: string[];
   chromePort?: number;
+  /** Check lockfile packages against the npm advisory database. Defaults to on in full mode only. */
+  deps?: boolean;
+  /** Replaces the network call in tests. */
+  advisoryFetcher?: AdvisoryFetcher;
+}
+
+export interface RuleContext {
+  /** Reads the file next to this one with another extension, such as a component's .ts next to its .html. */
+  sibling: (extension: string) => string | undefined;
 }
 
 export interface FileRule {
   id: string;
-  run: (source: string, file: string, stacks: readonly string[]) => Draft[];
+  run: (source: string, file: string, stacks: readonly string[], context: RuleContext) => Draft[];
 }
 
 export interface Draft {
   ruleId: string;
   line: number;
   file?: string;
+  /** Overrides the playbook severity, for findings rated by an outside source such as an advisory. */
+  severity?: Severity;
+  /** Shown before the playbook docs. */
+  docs?: DocLink[];
   detail?: string;
   secretKind?: string;
   secretValue?: string;

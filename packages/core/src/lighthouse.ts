@@ -44,7 +44,11 @@ export async function runLighthouse(
       });
       if (drafts.length >= 15) break;
     }
-    return { info: { ran: true, detail: `Lighthouse ran on ${url}.` }, drafts };
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?\//.test(url);
+    const note = local
+      ? " This is a local URL. A dev server ships unminified code, so payload, minify, and unused-code results will not match production. Score a production build for real numbers (for example vite preview or a served ng build)."
+      : "";
+    return { info: { ran: true, detail: `Lighthouse ran on ${url}.${note}` }, drafts };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Lighthouse failed";
     return { info: { ran: false, detail: `Lighthouse did not finish: ${message}` }, drafts: [] };
@@ -52,5 +56,9 @@ export async function runLighthouse(
 }
 
 function strip(value: string): string {
-  return value.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/<[^>]+>/g, "");
+  return value
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s*Learn (?:more|how)[^.]*\.?\s*$/i, "")
+    .trim();
 }

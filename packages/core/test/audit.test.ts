@@ -170,6 +170,98 @@ test("quick mode skips Chrome and live mode never edits or reports source rules"
   assert.equal(fs.readFileSync(path.join(root, "src/index.html"), "utf8").includes("noopener"), false);
 });
 
+test("an app nested in a larger repo is audited on its own", async () => {
+  const root = tempRepo();
+  write(root, "package.json", JSON.stringify({ name: "tooling", workspaces: ["packages/*"] }));
+  write(root, "demo/package.json", JSON.stringify({ dependencies: { "@angular/core": "^22.3.0" } }));
+  write(root, "demo/src/app/a.ts", "@Component({})\nexport class A { ngOnInit() { setInterval(() => 1, 10); } }\n");
+  const result = await runAudit({ dir: path.join(root, "demo"), chrome: "off" });
+  assert.equal(result.repoRoot, path.join(root, "demo"));
+  assert.match(result.apps[0].label, /Angular 22\.3\.0/);
+  assert.ok(result.apps[0].findings.some((item) => item.ruleId === "memory.timer-leak" && item.file === "src/app/a.ts"));
+  assert.ok(fs.existsSync(path.join(root, "demo", ".frontend-audit", "report.html")));
+});
+
+test("React effects that start resources without cleanup are flagged, cleaned ones are not", async () => {
+  const root = tempRepo();
+  write(root, "package.json", JSON.stringify({ dependencies: { react: "19.3.1" } }));
+  write(root, "src/Leaky.tsx", `import { useEffect } from "react";
+export function Leaky() {
+  useEffect(() => {
+    setInterval(() => tick(), 1000);
+  }, []);
+  useEffect(() => {
+    window.addEventListener("resize", onResize);
+  }, []);
+  useEffect(() => {
+    store.subscribe(() => update());
+  }, []);
+  return null;
+}
+`);
+  write(root, "src/Clean.tsx", `import { useEffect } from "react";
+export function Clean() {
+  useEffect(() => {
+    const id = setInterval(() => tick(), 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  useEffect(() => store.subscribe(() => update()), []);
+  return null;
+}
+`);
+  const result = await runAudit({ dir: root, chrome: "off" });
+  const leaks = result.apps[0].findings.filter((item) => item.ruleId === "react.effect-missing-cleanup");
+  assert.deepEqual(leaks.map((item) => `${item.file}:${item.line}`), ["src/Leaky.tsx:4", "src/Leaky.tsx:7", "src/Leaky.tsx:10"]);
+  assert.equal(result.apps[0].findings.some((item) => item.ruleId.startsWith("memory.")), false);
+});
+
+test("Angular leaks are found without flagging signals or cleaned-up components", async () => {
+  const root = tempRepo();
+  write(root, "package.json", JSON.stringify({ dependencies: { "@angular/core": "22.3.0", rxjs: "7.8.0" } }));
+  write(root, "src/leaky.ts", `@Component({ templateUrl: "./leaky.html" })
+export class Leaky {
+  ngOnInit() {
+    this.api.a().subscribe((a) => {
+      this.api.b(a).subscribe((b) => (this.b = b));
+    });
+    fromEvent(document, "mousemove").subscribe(() => this.moved++);
+    window.addEventListener("resize", () => this.resize());
+  }
+}
+`);
+  write(root, "src/leaky.html", "<p>{{ total(items) }}</p>\n");
+  write(root, "src/clean.ts", `@Component({ templateUrl: "./clean.html" })
+export class Clean {
+  protected readonly count = signal(0);
+  readonly label = computed(() => String(this.count()));
+  ngOnInit() {
+    interval(1000).pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.count.update((v) => v + 1));
+    const onResize = () => undefined;
+    window.addEventListener("resize", onResize);
+    const timer = setInterval(() => undefined, 1000);
+    this.destroyRef.onDestroy(() => {
+      window.removeEventListener("resize", onResize);
+      clearInterval(timer);
+    });
+  }
+}
+`);
+  write(root, "src/clean.html", "<p>{{ count() }} {{ label() }}</p>\n");
+  const result = await runAudit({ dir: root, chrome: "off" });
+  const ids = result.apps[0].findings.map((item) => `${item.ruleId} ${item.file}:${item.line}`);
+  assert.ok(ids.includes("rxjs.nested-subscribe src/leaky.ts:4"));
+  assert.ok(ids.includes("angular.subscribe-leak src/leaky.ts:7"));
+  assert.ok(ids.includes("memory.listener-leak src/leaky.ts:8"));
+  assert.ok(ids.includes("angular.template-call src/leaky.html:1"));
+  assert.equal(ids.some((id) => id.includes("src/clean.")), false, ids.join("\n"));
+  const listener = result.apps[0].findings.find((item) => item.ruleId === "memory.listener-leak");
+  assert.match(listener?.fix ?? "", /DestroyRef/);
+});
+
 test("a zero budget reports the app and does not scan files", async () => {
   const root = tempRepo();
   write(root, "package.json", JSON.stringify({ dependencies: { react: "18.3.1" } }));

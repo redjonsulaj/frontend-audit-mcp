@@ -29,14 +29,15 @@
   ],
   "scripts": {
     "build": "npm run build -w @frontend-audit/core && npm run build -w @frontend-audit/mcp && npm run build -w @frontend-audit/cli && npm run bundle",
-    "bundle": "esbuild packages/cli/src/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/cli.mjs --external:lighthouse --external:@modelcontextprotocol/sdk --external:zod",
+    "bundle": "esbuild packages/cli/src/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/cli.mjs --external:lighthouse --external:@modelcontextprotocol/sdk --external:zod --external:semver",
     "test": "tsx --test packages/core/test/*.test.ts packages/cli/test/*.test.ts",
     "prepublishOnly": "npm test && npm run build",
     "frontend-audit": "node dist/cli.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "zod": "^3.25.76"
+    "semver": "^7.8.6",
+    "zod": "^4.6.7"
   },
   "optionalDependencies": {
     "lighthouse": "^13.7.0"
@@ -55,6 +56,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
+    "@types/semver": "^7.8.0",
     "esbuild": "^0.28.2",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"

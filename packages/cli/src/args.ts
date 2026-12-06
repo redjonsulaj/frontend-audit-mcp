@@ -21,6 +21,7 @@ export interface ParsedArgs {
   port: number;
   format: "md" | "json" | "html" | "pdf";
   text?: string;
+  deps?: boolean;
 }
 
 const COMMANDS = new Set(["audit", "watch", "export", "guide", "mcp", "help"]);
@@ -54,6 +55,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--dry-run") {
       parsed.fix = "dry-run";
+      continue;
+    }
+    if (arg === "--deps" || arg === "--no-deps") {
+      parsed.deps = arg === "--deps";
       continue;
     }
     if (arg === "--quick") {
@@ -156,6 +161,8 @@ Modes
 Options
   --fix                     apply safe mechanical edits, then scan those files again
   --fix --dry-run           list those edits and write nothing
+  --no-deps                 skip the npm vulnerability check (on by default in full mode)
+  --deps                    run the npm vulnerability check in quick or live mode
   --focus performance|security|all
   --lighthouse [url]        run Lighthouse in a full audit
   --budget 5m               wall-clock budget (ms, s, or m)

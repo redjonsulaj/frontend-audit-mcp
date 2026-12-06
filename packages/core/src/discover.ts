@@ -135,6 +135,37 @@ export function describeApp(app: DiscoveredApp): string {
   return parts.length > 0 ? parts.join(", ") : "stack not recognized";
 }
 
+/**
+ * Chooses the folder reports are written to and the apps to scan. An app nested in a larger
+ * repo that does not list it as a workspace is audited on its own, rooted at its package.json.
+ */
+export function resolveAuditScope(input: string): { root: string; apps: DiscoveredApp[] } {
+  const repoRoot = resolveRepoRoot(input);
+  const discovered = discoverApps(repoRoot);
+  const nearest = nearestFrameworkPackage(input, repoRoot);
+  if (nearest && !discovered.some((app) => app.root === path.dirname(nearest))) {
+    const standalone = toApp(path.dirname(nearest), nearest);
+    if (standalone) return { root: standalone.root, apps: [standalone] };
+  }
+  return { root: repoRoot, apps: filterApps(discovered, repoRoot, input) };
+}
+
+function nearestFrameworkPackage(input: string, repoRoot: string): string | undefined {
+  const resolved = path.resolve(input);
+  let current = fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? path.dirname(resolved) : resolved;
+  for (;;) {
+    const file = path.join(current, "package.json");
+    if (fs.existsSync(file)) {
+      const info = readPackage(file);
+      if (info && Object.keys(info.deps).some((name) => FRAMEWORKS[name])) return file;
+    }
+    if (current === repoRoot) return undefined;
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
 export function filterApps(apps: DiscoveredApp[], repoRoot: string, input: string): DiscoveredApp[] {
   const target = path.resolve(input);
   const exists = fs.existsSync(target);

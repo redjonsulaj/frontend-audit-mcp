@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { inspectChrome, activePageUrl, type UrlHit } from "./chrome.js";
-import { describeApp, discoverApps, filterApps, resolveRepoRoot, type DiscoveredApp } from "./discover.js";
+import { checkDependencies, findLockfile } from "./deps.js";
+import { describeApp, resolveAuditScope, type DiscoveredApp } from "./discover.js";
 import { applySafeFixes, ensureAuditGitignore } from "./fix.js";
 import { isIgnored, loadIgnore } from "./ignore.js";
 import { DEFAULT_BUDGET_MS, DEFAULT_CHROME_PORT, QUICK_BUDGET_MS, QUICK_MAX_FILES } from "./limits.js";
@@ -9,7 +10,20 @@ import { runLighthouse } from "./lighthouse.js";
 import { playbook } from "./playbook.js";
 import { writeAuditReports } from "./report.js";
 import { extractUrls, fileRules } from "./rules.js";
-import type { AppliedFix, AppReport, AuditOptions, AuditResult, Category, Draft, Finding, Focus, WatchItem } from "./types.js";
+import type { AdvisoryFetcher } from "./deps.js";
+import type {
+  AppliedFix,
+  AppReport,
+  AuditOptions,
+  AuditResult,
+  Category,
+  DependencyInfo,
+  Draft,
+  Finding,
+  Focus,
+  RuleContext,
+  WatchItem,
+} from "./types.js";
 import { entryMatches, selectEntry } from "./version.js";
 import { listSourceFiles, toPosix } from "./walk.js";
 
@@ -19,7 +33,8 @@ const MAX_BYTES = 500_000;
 export async function runAudit(options: AuditOptions): Promise<AuditResult> {
   const input = path.resolve(options.dir);
   if (!fs.existsSync(input)) throw new Error(`Path does not exist: ${input}`);
-  const repoRoot = resolveRepoRoot(input);
+  const scope = resolveAuditScope(input);
+  const repoRoot = scope.root;
   const mode = options.mode ?? "full";
   const focus = options.focus ?? (mode === "live" ? "performance" : "all");
   const budgetMs = options.budgetMs ?? (mode === "quick" ? QUICK_BUDGET_MS : DEFAULT_BUDGET_MS);
@@ -31,7 +46,7 @@ export async function runAudit(options: AuditOptions): Promise<AuditResult> {
   const secrets = new Set<string>();
   const urls: UrlHit[] = [];
   let budgetExceeded = false;
-  const apps = filterApps(discoverApps(repoRoot), repoRoot, input);
+  const apps = scope.apps;
   const reports: AppReport[] = [];
 
   for (const app of apps) {
@@ -57,7 +72,7 @@ export async function runAudit(options: AuditOptions): Promise<AuditResult> {
         continue;
       }
       const relative = toPosix(path.relative(repoRoot, file));
-      if (collectStatic) findings.push(...scanSource(source, relative, app, focus, ignore, secrets));
+      if (collectStatic) findings.push(...scanSource(source, relative, app, focus, ignore, secrets, file));
       if (urls.length < 2_000) urls.push(...extractUrls(source, relative));
     }
     const report = finishApp(app, findings, walked.truncated || budgetExceeded && walked.files.length > 0 && expired(), focus, collectStatic);
@@ -75,6 +90,15 @@ export async function runAudit(options: AuditOptions): Promise<AuditResult> {
     report.findings = sortFindings(report.findings.filter((finding) => !isIgnored(ignore, finding.ruleId, finding.file)));
     report.clean = cleanChecks(report, focus, collectStatic);
   }
+
+  const dependencies = await auditDependencies(reports, repoRoot, {
+    enabled: options.deps ?? mode === "full",
+    mode,
+    focus,
+    remainingMs: () => budgetMs - (Date.now() - started),
+    secrets,
+    ...(options.advisoryFetcher ? { fetcher: options.advisoryFetcher } : {}),
+  });
 
   let chrome = { attached: false, detail: mode === "quick" ? "Chrome is not used in quick mode." : "Chrome was not checked." };
   const chromeMode = mode === "quick" ? "off" : options.chrome ?? "auto";
@@ -123,12 +147,59 @@ export async function runAudit(options: AuditOptions): Promise<AuditResult> {
     apps: reports,
     chrome,
     lighthouse,
+    dependencies,
     budgetMs,
     budgetExceeded,
     reportDir: path.join(repoRoot, ".frontend-audit"),
     summary: "",
   };
   return writeAuditReports(result, [...secrets]);
+}
+
+async function auditDependencies(
+  reports: AppReport[],
+  repoRoot: string,
+  options: {
+    enabled: boolean;
+    mode: string;
+    focus: Focus;
+    remainingMs: () => number;
+    secrets: Set<string>;
+    fetcher?: AdvisoryFetcher;
+  },
+): Promise<DependencyInfo> {
+  if (!options.enabled) {
+    return { ran: false, detail: options.mode === "full" ? "Dependency check was turned off." : `Dependency check is not used in ${options.mode} mode. Add --deps to run it.` };
+  }
+  if (options.focus === "performance") return { ran: false, detail: "Dependency check is skipped when focus is performance." };
+  const details: string[] = [];
+  const checked = new Set<string>();
+  let ran = false;
+  for (const report of reports) {
+    if (report.skipped) continue;
+    const lockfile = findLockfile(report.root, repoRoot);
+    if (!lockfile || checked.has(lockfile)) continue;
+    checked.add(lockfile);
+    const remaining = options.remainingMs();
+    if (remaining < 2_000) {
+      details.push("Dependency check was skipped because the time budget was almost gone.");
+      break;
+    }
+    const result = await checkDependencies({
+      lockfile,
+      relativeLockfile: toPosix(path.relative(repoRoot, lockfile)) || path.basename(lockfile),
+      appRoot: report.root,
+      timeoutMs: Math.min(remaining, 30_000),
+      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+    });
+    ran ||= result.ran;
+    details.push(result.detail);
+    if (result.drafts.length > 0) {
+      report.findings = sortFindings([...report.findings, ...draftsToFindings(result.drafts, report, "security", options.secrets)]);
+    }
+  }
+  if (checked.size === 0) return { ran: false, detail: "No lockfile found, so dependencies were not checked." };
+  return { ran, detail: details.join(" ") };
 }
 
 function applyAppFixes(report: AppReport, repoRoot: string, focus: Focus, ignore: ReturnType<typeof loadIgnore>, secrets: Set<string>): void {
@@ -155,7 +226,7 @@ function applyAppFixes(report: AppReport, repoRoot: string, focus: Focus, ignore
     } satisfies DiscoveredApp;
     const parsed = report.versions;
     app.parsedVersions = Object.fromEntries(Object.entries(parsed).map(([key, value]) => [key, parseLoose(value)]));
-    const rescanned = scanSource(updated.text, relative, app, focus, ignore, secrets);
+    const rescanned = scanSource(updated.text, relative, app, focus, ignore, secrets, absolute);
     report.findings = report.findings.filter((finding) => finding.file !== relative).concat(rescanned);
     const remaining = new Set(rescanned.filter((finding) => finding.safety === "auto").map((finding) => finding.ruleId));
     for (const finding of oldFindings) {
@@ -177,12 +248,23 @@ function scanSource(
   focus: Focus,
   ignore: ReturnType<typeof loadIgnore>,
   secrets: Set<string>,
+  absolute: string,
 ): Finding[] {
   const findings: Finding[] = [];
+  const context: RuleContext = {
+    sibling: (extension) => {
+      const file = absolute.slice(0, absolute.length - path.extname(absolute).length) + extension;
+      try {
+        return fs.statSync(file).size <= MAX_BYTES ? fs.readFileSync(file, "utf8") : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  };
   for (const rule of fileRules) {
     const entry = selectEntry(playbook, rule.id, app.stacks, app.parsedVersions);
     if (!entry || entry.advisory || !allows(focus, entry.category)) continue;
-    for (const draft of rule.run(source, relative, app.stacks)) {
+    for (const draft of rule.run(source, relative, app.stacks, context)) {
       const chosen = selectEntry(playbook, draft.ruleId, app.stacks, app.parsedVersions);
       if (!chosen || !allows(focus, chosen.category) || isIgnored(ignore, draft.ruleId, relative)) continue;
       if (draft.secretValue) secrets.add(draft.secretValue);
@@ -210,13 +292,13 @@ function toFinding(draft: Draft, entry: NonNullable<ReturnType<typeof selectEntr
     appId,
     file,
     line: draft.line,
-    severity: entry.severity,
+    severity: draft.severity ?? entry.severity,
     safety: entry.safety,
     category: entry.category,
     title: entry.title,
     why: entry.why,
     fix: entry.fix,
-    docs: entry.docs,
+    docs: [...(draft.docs ?? []), ...entry.docs],
     plan: entry.plan,
     ...(draft.secretKind ? { secretKind: draft.secretKind } : {}),
     ...(draft.detail ? { detail: draft.detail } : {}),

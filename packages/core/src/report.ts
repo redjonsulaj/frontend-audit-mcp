@@ -47,16 +47,25 @@ export function renderSummary(result: AuditResult): string {
     `Applied fixes: ${applied}.`,
     `Chrome: ${result.chrome.detail}`,
     `Lighthouse: ${result.lighthouse.detail}`,
+    `Dependencies: ${result.dependencies.detail}`,
   ];
   if (result.budgetExceeded) lines.push("The time budget ended before every app was fully scanned.");
   const top = [...findings].sort(bySeverity).slice(0, 5);
   if (top.length > 0) {
     lines.push("Top findings:");
-    for (const finding of top) lines.push(`- ${finding.severity} ${finding.ruleId} ${finding.file}:${finding.line}`);
+    for (const finding of top) {
+      const label = finding.file.startsWith("(") && finding.detail ? ` — ${finding.detail.split(":")[0]}` : "";
+      lines.push(`- ${finding.severity} ${finding.ruleId} ${location(finding)}${label}`);
+    }
   }
   lines.push(`Report: ${path.join(result.reportDir, "report.html")}`);
   lines.push(`Markdown: ${path.join(result.reportDir, "report.md")}`);
   return lines.join("\n");
+}
+
+/** Runtime findings have no source line, so they show only their origin. */
+export function location(finding: Finding): string {
+  return finding.file.startsWith("(") ? finding.file : `${finding.file}:${finding.line}`;
 }
 
 function capitalize(value: string): string {
@@ -64,7 +73,7 @@ function capitalize(value: string): string {
 }
 
 function renderMarkdown(result: AuditResult): string {
-  const lines = ["# Frontend audit", "", `Mode: ${result.mode}.`, `Budget: ${result.budgetMs}ms.`, `Chrome: ${result.chrome.detail}`, `Lighthouse: ${result.lighthouse.detail}`, ""];
+  const lines = ["# Frontend audit", "", `Mode: ${result.mode}.`, `Budget: ${result.budgetMs}ms.`, `Chrome: ${result.chrome.detail}`, `Lighthouse: ${result.lighthouse.detail}`, `Dependencies: ${result.dependencies.detail}`, ""];
   if (result.chrome.pageUrl) lines.push(`Page: ${result.chrome.pageUrl}`, "");
   for (const app of result.apps) lines.push(...renderApp(app));
   lines.push("## Limits", "", ...BLIND_SPOTS.map((item) => `- ${item}`), "");
@@ -105,7 +114,7 @@ function renderApp(app: AppReport): string[] {
 
 function renderFinding(finding: Finding): string[] {
   const lines = [
-    `- **${finding.severity}** \`${finding.ruleId}\` ${finding.file}:${finding.line}`,
+    `- **${finding.severity}** \`${finding.ruleId}\` ${location(finding)}`,
     `  ${finding.why}`,
     `  **Fix:** ${finding.fix}`,
     `  **Plan:** ${finding.plan.map((step, index) => `${index + 1}. ${step}`).join(" ")}`,
@@ -130,7 +139,7 @@ function renderPlan(result: AuditResult): string {
     lines.push("### Open", "");
     if (open.length === 0) lines.push("None.", "");
     open.forEach((finding, index) => {
-      lines.push(`${index + 1}. **${finding.severity}** ${finding.file}:${finding.line} — ${finding.title}`);
+      lines.push(`${index + 1}. **${finding.severity}** ${location(finding)} — ${finding.title}`);
       finding.plan.forEach((step) => lines.push(`   - ${step}`));
       lines.push(`   - Docs: ${finding.docs.map((doc) => doc.url).join(", ")}`);
     });
@@ -150,6 +159,7 @@ function toJson(result: AuditResult) {
     budgetExceeded: result.budgetExceeded,
     chrome: result.chrome,
     lighthouse: result.lighthouse,
+    dependencies: result.dependencies,
     apps: result.apps.map((app) => ({
       id: app.id,
       name: app.name,

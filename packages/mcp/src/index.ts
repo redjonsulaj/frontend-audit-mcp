@@ -30,6 +30,10 @@ export async function startServer(options: ServerOptions = {}): Promise<void> {
         fix: z.enum(["off", "dry-run", "safe"]).optional().describe("safe applies mechanical edits, then scans those files again. Ignored in live mode."),
         lighthouse: z.enum(["off", "tab", "url"]).optional(),
         url: z.string().optional().describe("Page for Lighthouse in live mode, or with lighthouse url."),
+        deps: z
+          .boolean()
+          .optional()
+          .describe("Check lockfile packages against the npm advisory database. Sends package names and versions, never source. On by default in full mode."),
       },
     },
     async (args) =>
@@ -40,6 +44,7 @@ export async function startServer(options: ServerOptions = {}): Promise<void> {
           ...(args.focus ? { focus: args.focus } : {}),
           ...(args.budgetMs !== undefined ? { budgetMs: args.budgetMs } : {}),
           ...(args.fix ? { fix: args.fix } : {}),
+          ...(args.deps !== undefined ? { deps: args.deps } : {}),
           ...(args.lighthouse ? { lighthouse: args.lighthouse } : args.url ? { lighthouse: "url" as const } : {}),
           ...(args.url ? { lighthouseUrl: args.url } : {}),
         });

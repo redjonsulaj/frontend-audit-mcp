@@ -1,13 +1,12 @@
 import fs from "node:fs";
-import { describeApp, discoverApps, filterApps, resolveRepoRoot } from "./discover.js";
+import { describeApp, resolveAuditScope } from "./discover.js";
 import { playbook } from "./playbook.js";
 import type { PlaybookEntry } from "./types.js";
 import { entryMatches } from "./version.js";
 
 export function renderGuide(dir?: string): string {
   if (dir && fs.existsSync(dir)) {
-    const root = resolveRepoRoot(dir);
-    const apps = filterApps(discoverApps(root), root, dir);
+    const { apps } = resolveAuditScope(dir);
     if (apps.every((app) => app.stacks.length === 0)) {
       return ["# Frontend audit guide", "", "No framework was detected in this folder. Showing every chapter.", "", renderGuide(), ""].join("\n");
     }
