@@ -1,0 +1,17 @@
+{
+  "name": "@frontend-audit/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "frontend-audit": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@frontend-audit/core": "0.1.0",
+    "@frontend-audit/mcp": "0.1.0"
+  },
+  "license": "MIT"
+}

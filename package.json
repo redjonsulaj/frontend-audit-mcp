@@ -1,0 +1,63 @@
+{
+  "name": "frontend-audit",
+  "version": "0.1.0",
+  "description": "Find performance problems and client-side security risks in React, Next.js, Angular, Vue, Nuxt, Svelte, and React Native apps. CLI and MCP server.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "frontend",
+    "audit",
+    "performance",
+    "security",
+    "angular",
+    "react",
+    "vue",
+    "lighthouse",
+    "cli"
+  ],
+  "type": "module",
+  "bin": {
+    "frontend-audit": "dist/cli.mjs"
+  },
+  "files": [
+    "dist/cli.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @frontend-audit/core && npm run build -w @frontend-audit/mcp && npm run build -w @frontend-audit/cli && npm run bundle",
+    "bundle": "esbuild packages/cli/src/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/cli.mjs --external:lighthouse --external:@modelcontextprotocol/sdk --external:zod",
+    "test": "tsx --test packages/core/test/*.test.ts packages/cli/test/*.test.ts",
+    "prepublishOnly": "npm test && npm run build",
+    "frontend-audit": "node dist/cli.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.76"
+  },
+  "optionalDependencies": {
+    "lighthouse": "^13.7.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/redjonsulaj/frontend-audit-mcp.git"
+  },
+  "homepage": "https://github.com/redjonsulaj/frontend-audit-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/redjonsulaj/frontend-audit-mcp/issues"
+  },
+  "author": "redjonsulaj",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT"
+}
